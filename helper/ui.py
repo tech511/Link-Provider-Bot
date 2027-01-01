@@ -1,13 +1,14 @@
 # helper/ui.py
 """Tiny (small caps) text style plus shared buttons and message helpers."""
 import logging
+import random
 import re
 from html import escape
 from pathlib import Path
 
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import (CopyTextButton, FSInputFile, InlineKeyboardButton,
-                           InlineKeyboardMarkup)
+                           InlineKeyboardMarkup, InputMediaPhoto)
 
 from config import config
 
@@ -18,7 +19,8 @@ _KEEP = re.compile(
     r"(\x02.*?\x03|<code>.*?</code>|<[^>]+>|&#?\w+;|https?://\S+|t\.me/\S+|(?<!\w)[/@]\w+)",
     re.DOTALL)
 BANNER = Path(__file__).resolve().parent.parent / "assets" / "banner.jpg"
-_photo_id = None
+_file_ids = {}  # image -> Telegram file_id, so each one is uploaded only once
+_last_image = None
 
 
 def tiny(text: str) -> str:
@@ -68,27 +70,58 @@ async def send(message, text: str, markup=None):
     await message.answer(tiny(text), reply_markup=markup)
 
 
+def _choices() -> list:
+    """Images in random order, never starting with the one just shown. Banner is last."""
+    images = list(config.images)
+    random.shuffle(images)
+    if len(images) > 1 and images[0] == _last_image:
+        images.append(images.pop(0))
+    return images + [BANNER]
+
+
+def _media(image):
+    return _file_ids.get(image) or (FSInputFile(image) if image == BANNER else image)
+
+
+def _remember(image, message) -> None:
+    global _last_image
+    _last_image = image
+    if getattr(message, "photo", None):
+        _file_ids[image] = message.photo[-1].file_id
+
+
 async def send_photo(message, text: str, markup=None):
-    """Send the banner (or START_IMAGE). Falls back to text if the image fails."""
-    global _photo_id
-    photo = config.start_image or _photo_id or FSInputFile(BANNER)
-    try:
-        sent = await message.answer_photo(photo, caption=tiny(text), reply_markup=markup)
-    except TelegramBadRequest as error:
-        logging.warning("Photo failed: %s", error)
-        await send(message, text, markup)
-        return
-    if not config.start_image and sent.photo:
-        _photo_id = sent.photo[-1].file_id
+    """Send text with a random image. A broken image is skipped. Returns the message."""
+    for image in _choices():
+        try:
+            sent = await message.answer_photo(
+                _media(image), caption=tiny(text), reply_markup=markup)
+        except TelegramBadRequest as error:
+            logging.warning("Image %s failed: %s", image, error)
+            continue
+        _remember(image, sent)
+        return sent
+    return await message.answer(tiny(text), reply_markup=markup)
 
 
 async def edit(query, text: str, markup=None) -> None:
+    """Update a screen. Photo screens also get a new random image."""
     message = query.message
     try:
-        if getattr(message, "photo", None):
-            await message.edit_caption(caption=tiny(text), reply_markup=markup)
-        else:
+        if not getattr(message, "photo", None):
             await message.edit_text(tiny(text), reply_markup=markup)
+            return
+        for image in _choices():
+            try:
+                result = await message.edit_media(
+                    InputMediaPhoto(media=_media(image), caption=tiny(text)),
+                    reply_markup=markup)
+            except TelegramBadRequest as error:
+                logging.warning("Image %s failed: %s", image, error)
+                continue
+            _remember(image, result)
+            return
+        await message.edit_caption(caption=tiny(text), reply_markup=markup)
     except TelegramBadRequest as error:
         if "not modified" not in str(error):
             logging.warning("Edit failed: %s", error)
