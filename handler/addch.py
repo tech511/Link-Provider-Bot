@@ -31,7 +31,7 @@ async def addch(message: Message, command: CommandObject, state: FSMContext, bot
     if created and message.from_user.id == config.owner_id:
         tracker.new_link(bot, chat.title, chat.id, doc["link"])
     title = "✅ Fixed link created" if created else "ℹ️ This channel already has a link"
-    await ui.send(
+    await ui.send_photo(
         message,
         f"{title}\n<b>{ui.raw(chat.title)}</b>\n\n<code>{doc['link']}</code>",
         ui.kb([ui.btn("📋 Copy", copy=doc["link"]), ui.CLOSE]))
