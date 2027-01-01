@@ -1,12 +1,13 @@
 # handler/start.py
 """/start, fixed links, force-sub retry, join tracking and the Close button."""
+import asyncio
 import logging
 import time
 from datetime import timedelta
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
-from aiogram.filters import CommandObject, CommandStart
+from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, ChatMemberUpdated, Message
 
@@ -21,6 +22,24 @@ router = Router(name="start")
 fallback = Router(name="fallback")  # must be included last
 COOLDOWN = 5
 _last = {}
+_timers = set()
+
+
+async def mark_expired(message: Message, token: str, seconds: int) -> None:
+    """When the time is over, replace the join button with a new-link button."""
+    await asyncio.sleep(seconds)
+    try:
+        await message.edit_caption(
+            caption=ui.tiny("⌛ This temporary link has expired."),
+            reply_markup=ui.kb([ui.btn("🔄 Get new link", f"retry:{token}")], [ui.CLOSE]))
+    except TelegramAPIError:
+        pass  # the user already closed the message
+
+
+def expire_later(message, token: str, seconds: int) -> None:
+    task = asyncio.create_task(mark_expired(message, token, seconds))
+    _timers.add(task)
+    task.add_done_callback(_timers.discard)
 
 
 async def register(bot: Bot, user) -> None:
@@ -34,11 +53,12 @@ def duration(seconds: int) -> str:
     return f"{seconds // 60} min" if seconds % 60 == 0 else f"{seconds} s"
 
 
-async def give_link(bot: Bot, user, message: Message, token: str) -> None:
+async def give_link(bot: Bot, user, message: Message, token: str) -> bool:
+    """Returns True if a new screen was shown."""
     link = await link_info.get_by_token(token)
     if not link:
         await ui.send(message, "❌ This link does not exist or was deleted.", ui.kb([ui.CLOSE]))
-        return
+        return False
 
     if not await is_staff(user.id):
         missing = await missing_channels(bot, user.id)
@@ -48,12 +68,12 @@ async def give_link(bot: Bot, user, message: Message, token: str) -> None:
             await ui.send_photo(
                 message, "🔒 Join the channels below, then press <b>Try again</b>.",
                 ui.kb(*rows, [ui.btn("🔄 Try again", f"retry:{token}")], [ui.CLOSE]))
-            return
+            return True
 
     now = time.monotonic()
     if now - _last.get(user.id, -COOLDOWN) < COOLDOWN:
         await ui.send(message, "⏳ Please wait a few seconds and try again.")
-        return
+        return False
     if len(_last) > 5000:
         _last.clear()
     _last[user.id] = now
@@ -66,14 +86,16 @@ async def give_link(bot: Bot, user, message: Message, token: str) -> None:
     except TelegramAPIError as error:
         logging.warning("Invite failed for %s: %s", link["channel_id"], error)
         await ui.send(message, "⚠️ Could not create the link. Try again later.")
-        return
+        return False
     await link_info.record_use(token, user.id)
     tracker.history(bot, user, "Temporary link generated", link["title"])
-    await ui.send_photo(
+    sent = await ui.send_photo(
         message,
         f"✅ <b>{ui.raw(link['title'])}</b>\n\nYour temporary link is ready.\n"
         f"It works once and expires in {duration(seconds)}.",
         ui.kb([ui.btn("📢 Join channel", url=invite.invite_link)], [ui.CLOSE]))
+    expire_later(sent, token, seconds)
+    return True
 
 
 @router.message(CommandStart(), F.chat.type == "private")
@@ -95,6 +117,20 @@ async def start(message: Message, command: CommandObject, state: FSMContext, bot
         ui.kb(updates, [ui.CLOSE]))
 
 
+@router.message(Command("help"), F.chat.type == "private")
+async def help_command(message: Message, state: FSMContext):
+    await state.clear()
+    user_id = message.from_user.id
+    text = ("❓ <b>Help</b>\n\nOpen a channel's link to get a temporary invite. "
+            "When it expires, press <b>Get new link</b>.")
+    if await is_staff(user_id):
+        text += "\n\n<b>Admin</b>\n/addch — new link\n/del — delete a link\n/records — users"
+    if user_id == config.owner_id:
+        text += ("\n\n<b>Owner</b>\n/setting — control panel\n/show_links — all links\n"
+                 "/broadcast — reply to a post\n/ban and /unban — manage users")
+    await ui.send_photo(message, text, ui.kb([ui.CLOSE]))
+
+
 @router.callback_query(F.data.startswith("retry:"))
 async def retry(query: CallbackQuery, bot: Bot):
     token = query.data.split(":", 1)[1]
@@ -103,7 +139,8 @@ async def retry(query: CallbackQuery, bot: Bot):
         return
     await ui.alert(query)
     await register(bot, query.from_user)
-    await give_link(bot, query.from_user, query.message, token)
+    if not await give_link(bot, query.from_user, query.message, token):
+        return
     try:
         await query.message.delete()
     except TelegramAPIError:
