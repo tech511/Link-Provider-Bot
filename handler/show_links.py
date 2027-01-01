@@ -24,7 +24,7 @@ async def view(page: int):
     pages = ceil(total / SIZE)
     page = max(0, min(page, pages - 1))
     blocks = [
-        f"<blockquote><b>{ui.raw(d['title'][:60])}</b>\n<code>{d['link']}</code>\n"
+        f"<blockquote><b>{ui.raw(d['title'][:40])}</b>\n<code>{d['link']}</code>\n"
         f"Members: {d['members']} · {d['created_at']:%Y-%m-%d}</blockquote>"
         for d in await link_info.get_page(page, SIZE)
     ]
@@ -35,7 +35,7 @@ async def view(page: int):
 @router.message(Command("show_links"))
 async def show_links(message: Message, state: FSMContext):
     await state.clear()
-    await ui.send(message, *await view(0))
+    await ui.send_photo(message, *await view(0))
 
 
 @router.callback_query(F.data.startswith("links:"))
