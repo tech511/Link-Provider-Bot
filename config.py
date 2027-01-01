@@ -14,7 +14,10 @@ IMAGES = [
     "https://i.ibb.co/B27H1VqV/a2840c18-f50b-4d9c-82b3-5cab97907f95.jpg",
     "https://i.ibb.co/YvKK6cm/eb84494d-73ed-4785-921a-372570972b5f.jpg",
     "https://i.ibb.co/YBmzj3Gf/c6aa469b-60ef-4c5c-af4c-19d6168bd76f.jpg",
-    
+    "https://i.ibb.co/35Dfsn5P/015bd39f-20dc-4784-b3b6-c214e5d8e2de.jpg",
+    "https://i.ibb.co/qFRBXyP2/24602674-73cb-4579-b6b3-359b6acf9810.jpg",
+    "https://i.ibb.co/qFcfW6Fp/2273f37a-b608-4345-b8b5-433afdd76652.jpg",
+    "https://i.ibb.co/Y7Y48qzb/6d1db1ca-8aac-4623-bd6d-878f3b3f349c.jpg",  
 ]
 MAX_IMAGES = 7
 
