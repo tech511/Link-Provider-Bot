@@ -20,7 +20,7 @@ SIZE = 5
 def profile(user: dict) -> str:
     name = " ".join(filter(None, (user.get("first_name"), user.get("last_name")))) or "—"
     username = f"@{user['username']}" if user.get("username") else "—"
-    return (f"👤 <b>{ui.raw(name[:60])}</b>\nUsername: {username}\n"
+    return (f"👤 <b>{ui.raw(name[:30])}</b>\nUsername: {username}\n"
             f"ID: <code>{user['user_id']}</code>")
 
 
@@ -43,7 +43,7 @@ async def banned_view(page: int):
         return await users_view(0)
     pages = ceil(total / SIZE)
     page = max(0, min(page, pages - 1))
-    blocks = [f"{profile(d['profile'])}\nReason: {ui.raw(d['reason'][:120])}\n"
+    blocks = [f"{profile(d['profile'])}\nReason: {ui.raw(d['reason'][:60])}\n"
               f"Banned: {d['banned_at']:%Y-%m-%d}" for d in await ban_user.get_page(page, SIZE)]
     text = f"🚫 <b>Banned users</b> — page {page + 1}/{pages}\n\n" + "\n\n".join(blocks)
     return text, ui.kb(ui.nav_row("rec:ban", page, pages),
@@ -53,7 +53,7 @@ async def banned_view(page: int):
 @router.message(Command("records"))
 async def records(message: Message, state: FSMContext):
     await state.clear()
-    await ui.send(message, *await users_view(0))
+    await ui.send_photo(message, *await users_view(0))
 
 
 @router.callback_query(F.data.startswith("rec:"))
