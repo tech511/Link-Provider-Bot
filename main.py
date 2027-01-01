@@ -5,6 +5,8 @@ import asyncio
 import contextlib
 import importlib
 import logging
+import os
+import threading
 import time
 
 from aiogram import Bot, Dispatcher
@@ -12,7 +14,8 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand, BotCommandScopeChat, ErrorEvent
-from aiohttp import web
+
+from flask import Flask, jsonify
 
 from config import config
 from database import mongodb
@@ -25,11 +28,163 @@ from helper.filters import BanGate
 delete = importlib.import_module("handler.del")
 
 
+# ---------------- Logging ----------------
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(message)s"
+)
+
+log = logging.getLogger("linkbot")
+
 STARTED = time.monotonic()
 
 
+# ---------------- Flask Health Server ----------------
+
+web_app = Flask(__name__)
+
+bot_instance = None
+
+
+@web_app.route("/", methods=["GET"])
+def home():
+    return """
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <title>Link Provider Bot Monitor</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+
+        <style>
+            body {
+                background: #101827;
+                color: white;
+                font-family: Arial, sans-serif;
+                display: flex;
+                justify-content: center;
+                align-items: center;
+                min-height: 100vh;
+                margin: 0;
+            }
+
+            .card {
+                background: #1e293b;
+                padding: 30px;
+                border-radius: 15px;
+                text-align: center;
+                width: 85%;
+                max-width: 400px;
+            }
+
+            h2 {
+                color: #38bdf8;
+            }
+
+            #status {
+                font-size: 20px;
+                margin: 20px 0;
+            }
+
+            .small {
+                color: #94a3b8;
+                font-size: 13px;
+            }
+        </style>
+    </head>
+
+    <body>
+        <div class="card">
+            <h2>Link Provider Bot Monitor</h2>
+
+            <div id="status">Checking status...</div>
+
+            <p class="small" id="uptime">Please wait...</p>
+        </div>
+
+        <script>
+            async function updateStatus() {
+                try {
+                    const response = await fetch('/health');
+                    const data = await response.json();
+
+                    document.getElementById('status').innerText =
+                        data.bot_connected
+                        ? '🟢 Bot Online'
+                        : '🔴 Bot Offline';
+
+                    document.getElementById('uptime').innerText =
+                        'Uptime: ' + data.uptime_seconds + ' seconds';
+
+                } catch (error) {
+                    document.getElementById('status').innerText =
+                        '🔴 Server Unavailable';
+                }
+            }
+
+            updateStatus();
+            setInterval(updateStatus, 10000);
+        </script>
+    </body>
+    </html>
+    """
+
+
+@web_app.route("/health", methods=["GET", "HEAD"])
+@web_app.route("/ping", methods=["GET", "HEAD"])
+def health_check():
+
+    connected = (
+        bot_instance is not None
+        and not bot_instance.session.closed
+    )
+
+    uptime = int(time.monotonic() - STARTED)
+
+    response = {
+        "status": "ok" if connected else "offline",
+        "bot_connected": connected,
+        "uptime_seconds": uptime
+    }
+
+    return jsonify(response), 200 if connected else 503
+
+
+def start_health_server(bot: Bot):
+
+    global bot_instance
+    bot_instance = bot
+
+    def run_server():
+        port = int(os.environ.get("PORT", config.port))
+
+        web_app.run(
+            host="0.0.0.0",
+            port=port,
+            threaded=True,
+            use_reloader=False
+        )
+
+    thread = threading.Thread(
+        target=run_server,
+        daemon=True,
+        name="flask-health-server"
+    )
+
+    thread.start()
+
+    log.info(
+        "Flask health server starting on port %s",
+        os.environ.get("PORT", config.port)
+    )
+
+
+# ---------------- Dispatcher ----------------
+
 def build_dispatcher() -> Dispatcher:
+
     dp = Dispatcher(storage=MemoryStorage())
+
     gate = BanGate()
 
     dp.message.outer_middleware(gate)
@@ -54,12 +209,19 @@ def build_dispatcher() -> Dispatcher:
     return dp
 
 
+# ---------------- Error Handler ----------------
+
 async def on_error(event: ErrorEvent):
-    logging.error("Unhandled error", exc_info=event.exception)
+
+    logging.error(
+        "Unhandled error",
+        exc_info=event.exception
+    )
 
     update = event.update
 
     with contextlib.suppress(Exception):
+
         if update.callback_query:
             await ui.alert(
                 update.callback_query,
@@ -73,16 +235,22 @@ async def on_error(event: ErrorEvent):
             )
 
 
+# ---------------- Bot Commands ----------------
+
 async def set_commands(bot: Bot):
 
     def commands(items):
         return [
-            BotCommand(command=c, description=ui.tiny(d))
+            BotCommand(
+                command=c,
+                description=ui.tiny(d)
+            )
             for c, d in items
         ]
 
     start_only = [
-        ("start", "Start the bot")
+        ("start", "Start the bot"),
+        ("help", "How to use")
     ]
 
     owner = start_only + [
@@ -97,76 +265,22 @@ async def set_commands(bot: Bot):
     ]
 
     with contextlib.suppress(Exception):
-        await bot.set_my_commands(commands(start_only))
+
+        await bot.set_my_commands(
+            commands(start_only)
+        )
 
         await bot.set_my_commands(
             commands(owner),
-            scope=BotCommandScopeChat(chat_id=config.owner_id)
+            scope=BotCommandScopeChat(
+                chat_id=config.owner_id
+            )
         )
 
 
-# Health monitoring server
-async def health_server() -> web.AppRunner:
-
-    app = web.Application()
-
-    async def home(_):
-        return web.Response(
-            text="Telegram Bot is Running!",
-            status=200,
-            content_type="text/plain"
-        )
-
-    async def health(_):
-        return web.json_response({
-            "status": "ok",
-            "service": "Telegram Bot",
-            "uptime_seconds": int(time.monotonic() - STARTED)
-        })
-
-    async def ping(_):
-        return web.json_response({
-            "status": "alive",
-            "ping": "pong"
-        })
-
-    # Monitoring endpoints
-    app.router.add_get("/", home)
-    app.router.add_get("/health", health)
-    app.router.add_get("/ping", ping)
-
-    runner = web.AppRunner(
-        app,
-        access_log=None
-    )
-
-    await runner.setup()
-
-    site = web.TCPSite(
-        runner,
-        host="0.0.0.0",
-        port=config.port
-    )
-
-    await site.start()
-
-    logging.info(
-        "Health monitoring server started on port %s",
-        config.port
-    )
-
-    return runner
-
+# ---------------- Main ----------------
 
 async def main():
-
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(message)s"
-    )
-
-    # Start health monitoring website
-    runner = await health_server()
 
     bot = Bot(
         config.bot_token,
@@ -176,7 +290,10 @@ async def main():
     )
 
     try:
-        # Connect database
+        # Start Flask health server
+        start_health_server(bot)
+
+        # Connect MongoDB
         await mongodb.connect(
             config.mongo_uri,
             config.db_name
@@ -184,29 +301,24 @@ async def main():
 
         dp = build_dispatcher()
 
-        # Register bot commands
         await set_commands(bot)
 
         await bot.delete_webhook()
 
-        logging.info("Telegram bot started successfully")
+        log.info("Bot started successfully")
 
-        # Start polling
         await dp.start_polling(
             bot,
             allowed_updates=dp.resolve_used_update_types()
         )
 
     finally:
-        logging.info("Shutting down bot...")
 
         mongodb.close()
 
         await bot.session.close()
 
-        await runner.cleanup()
-
-        logging.info("Shutdown completed")
+        log.info("Bot stopped")
 
 
 if __name__ == "__main__":
